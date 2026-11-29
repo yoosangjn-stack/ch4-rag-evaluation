@@ -1,2 +1,41 @@
-# ch4-rag-evaluation
-KANT AX Chapter 4 · 사내 규정 챗봇, 하이브리드 상품 추천, RAGAS 평가
+# CH4 RAG 통합 실습
+
+사내 규정의 근거를 인용하는 챗봇, 한국어 상품 검색·추천, RAGAS 회귀 평가를 FastAPI로 제공합니다.
+
+## 실행
+
+저장소 루트에서 Python 3.13과 uv로 실행합니다. 환경에 OPENAI_API_KEY와 DATABASE_URL을 설정합니다. DATABASE_URL은 postgresql+psycopg 형식이며, DB에는 vector 확장이 필요합니다. 먼저 해당 DB에서 schema.sql을 실행합니다.
+
+~~~powershell
+uv sync --locked
+uv run uvicorn src.main:app
+~~~
+
+Swagger UI는 /docs입니다. 상품 검색과 평가를 시작하기 전에 카탈로그 동기화를 호출합니다.
+
+| API | 확인 항목 |
+|---|---|
+| POST /v1/chatbot/chunks/preview | 작은 청크와 큰 청크의 개수 및 본문 |
+| POST /v1/chatbot/documents/index | indexed, skipped, removed |
+| POST /v1/chatbot/ask | 답변의 인용 번호와 sources |
+| POST /v1/recommend/catalog/sync | 전체 상품, 신규 적재, 기존 ID 건수 |
+| POST /v1/recommend/search/hybrid | BM25 순위, 벡터 순위, 가중 RRF 점수 |
+| POST /v1/recommend/personalized | 활동 이력과 예산에 따른 추천 사유와 한 줄 사양 |
+| GET /v1/evaluations/dataset | Golden QA 질문과 기준 답변 |
+| POST /v1/evaluations/run | 문맥 정밀도·재현율, 충실도, 답변 관련성 및 실패 진단 |
+| POST /v1/evaluations/regression | 두 파이프라인의 지표별 변화와 통과 여부 |
+
+## 로컬 검증 기록
+
+실습용 인사 규정 파일을 100자와 500자 단위로 분할한 결과는 각각 4개와 1개입니다. 상품 JSON에서 1,000개 행과 1,000개 고유 상품 ID를 확인했습니다. 같은 카탈로그 전체를 BM25Okapi로 색인했을 때 아래 결과를 얻었습니다.
+
+| 입력 모델코드 | BM25 검색 1위 |
+|---|---|
+| 16ZD90SP-KR0193 | 16ZD90SP-KR0193 |
+| GU605MV-KR0041 | GU605MV-KR0041 |
+
+Golden QA는 3건입니다. 두 검색 파이프라인에 동일한 질문을 전달하며, 개선 모델은 리랭커가 선택한 상품의 문맥으로 평가합니다. PGVector 배치 로그, 개인화 출력, RAGAS 실측 리포트는 검증 후 추가할 예정입니다.
+
+## 실습 자료
+
+상품 데이터와 추천·평가 모듈은 수업 참고 저장소를 기반으로 구성했습니다. [강의 참고 코드 및 데이터](https://github.com/yonggyo1125/rag_practice/tree/main/rag-enterprise-api)
