@@ -25,6 +25,11 @@ jobs:
           DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/rag_db
         run: |
           uv run python -u - <<'PY'
+          import os
+          key = os.environ["OPENAI_API_KEY"].strip()
+          if not key.startswith("sk-") or not key.isascii() or any(c.isspace() for c in key):
+              raise SystemExit("Repository secret does not contain a valid API key format")
+          os.environ["OPENAI_API_KEY"] = key
           import json
           from fastapi.testclient import TestClient
           from src.main import app
