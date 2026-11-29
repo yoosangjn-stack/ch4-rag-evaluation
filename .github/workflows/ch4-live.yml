@@ -1,0 +1,44 @@
+name: CH4 live evaluation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: rag_db
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.13
+      - run: psql -h localhost -U postgres -d rag_db -v ON_ERROR_STOP=1 -f schema.sql
+      - name: Run policy, catalog, recommendations and regression
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/rag_db
+        run: |
+          uv run python -u - <<'PY'
+          import json
+          from fastapi.testclient import TestClient
+          from src.main import app
+          client = TestClient(app)
+          for path, params in [
+              ('chatbot/documents/index', {}),
+              ('chatbot/ask', {'question': '재택근무 코어타임은 몇 시부터 몇 시까지인가요?'}),
+              ('recommend/catalog/sync', {}),
+              ('recommend/search/hybrid', {}),
+              ('recommend/personalized', {}),
+              ('evaluations/regression', {'top_k': 3}),
+          ]:
+              print('Starting', path, flush=True)
+              response = client.post('/v1/' + path, json=params)
+              response.raise_for_status()
+              print(path, json.dumps(response.json(), ensure_ascii=False), flush=True)
+          PY
