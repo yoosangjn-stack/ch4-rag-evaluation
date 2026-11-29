@@ -18,6 +18,14 @@ from ragas.metrics import (
 )
 from src.shared.core.vector_store import get_embeddings, get_llm
 
+class DefaultTemperatureWrapper(LangchainLLMWrapper):
+    async def agenerate_text(self, prompt, n=1, temperature=None, stop=None, callbacks=None):
+        return await super().agenerate_text(prompt, n=n, temperature=1.0, stop=stop, callbacks=callbacks)
+
+    def generate_text(self, prompt, n=1, temperature=None, stop=None, callbacks=None):
+        return super().generate_text(prompt, n=n, temperature=1.0, stop=stop, callbacks=callbacks)
+
+
 def run_ragas_metrics(collected_samples: list[dict]) -> list[dict]:
     """RAGAS 4대 핵심 지표를 측정하여 샘플별 점수를 반환합니다."""
     ragas_dataset = Dataset.from_dict({
@@ -27,7 +35,9 @@ def run_ragas_metrics(collected_samples: list[dict]) -> list[dict]:
         "ground_truth": [s["ground_truth"] for s in collected_samples],
     })
 
-    evaluator_llm = LangchainLLMWrapper(get_llm())
+    llm = get_llm()
+    wrapper = DefaultTemperatureWrapper if llm.model_name == 'gpt-6-luna' else LangchainLLMWrapper
+    evaluator_llm = wrapper(llm)
     evaluator_embeddings = LangchainEmbeddingsWrapper(get_embeddings())
 
     metrics = [
