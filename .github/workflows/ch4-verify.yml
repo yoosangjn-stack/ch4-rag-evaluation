@@ -1,0 +1,60 @@
+name: Verify CH4 database and API
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/ch4-verify.yml']
+permissions:
+  contents: read
+jobs:
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: rag_db
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/rag_db
+      PGHOST: localhost
+      PGUSER: postgres
+      PGDATABASE: rag_db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.13
+      - run: psql -v ON_ERROR_STOP=1 -f schema.sql
+      - name: Verify database writes and API responses with deterministic test embeddings
+        run: |
+          uv run python - <<'PY'
+          from unittest.mock import patch
+          from fastapi.testclient import TestClient
+          from langchain_core.embeddings import DeterministicFakeEmbedding
+          from src.main import app
+          from src.chatbot import policy
+          from src.shared.core import vector_store
+          client = TestClient(app)
+          def call(path, body):
+              response = client.post(path, json=body)
+              response.raise_for_status()
+              return response.json()
+          vector = DeterministicFakeEmbedding(size=16)
+          with patch.object(policy, 'embeddings', return_value=vector), patch.object(vector_store, 'get_embeddings', return_value=vector):
+              preview = call('/v1/chatbot/chunks/preview', {})
+              print('Chunk preview', preview)
+              first = call('/v1/chatbot/documents/index', {})
+              repeat = call('/v1/chatbot/documents/index', {})
+              print('Policy first and repeat', first, repeat)
+              assert first['indexed'] > 0 and repeat['skipped'] == first['indexed'] and repeat['indexed'] == 0
+              first = call('/v1/recommend/catalog/sync', {})['data']
+              repeat = call('/v1/recommend/catalog/sync', {})['data']
+              print('Catalog first and repeat', first, repeat)
+              assert first['newly_inserted_count'] == 1000 and repeat['skipped_existing_count'] == 1000
+              golden = client.get('/v1/evaluations/dataset')
+              golden.raise_for_status()
+              print('Golden QA count', len(golden.json()['data']))
+              assert len(golden.json()['data']) == 3
+          PY
