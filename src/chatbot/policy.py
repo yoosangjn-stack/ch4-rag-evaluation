@@ -85,7 +85,7 @@ def index(req: IndexRequest):
                 VALUES (%s,%s,%s,%s,%s,%s,%s::vector)
                 ON CONFLICT(doc_id,chunk_index) DO UPDATE SET department=excluded.department,
                     page=excluded.page,content_hash=excluded.content_hash,body=excluded.body,embedding=excluded.embedding
-            """, (m.doc_id,m.chunk_index,m.department,m.page,m.content_hash,t,str(v)))
+            """, (m.doc_id,m.chunk_index,m.department,m.page,m.content_hash,t,str([float(value) for value in v])))
         for m, _ in chunks:
             if existing.get(m.chunk_index) == m.content_hash:
                 db.execute("""UPDATE policy_chunks SET department=%s,page=%s WHERE doc_id=%s AND chunk_index=%s
@@ -98,7 +98,7 @@ def index(req: IndexRequest):
 
 @router.post("/ask")
 def ask(req: AskRequest):
-    vector = str(embeddings().embed_query(req.question))
+    vector = str([float(value) for value in embeddings().embed_query(req.question)])
     with connect() as db:
         rows = db.execute("""
             SELECT doc_id,department,page,chunk_index,body,1-(embedding <=> %s::vector) AS score
