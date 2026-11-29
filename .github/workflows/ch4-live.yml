@@ -23,7 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.13
       - run: psql -h localhost -U postgres -d rag_db -v ON_ERROR_STOP=1 -f schema.sql
-      - name: Evaluate policy answers, product recommendations and RAGAS scores
+      - name: Run policy, catalog and recommendation checks with RAGAS regression
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/rag_db
