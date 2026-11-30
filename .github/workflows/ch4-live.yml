@@ -23,7 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.13
       - run: psql -h localhost -U postgres -d rag_db -v ON_ERROR_STOP=1 -f schema.sql
-      - name: Run policy, catalog and recommendation checks with RAGAS regression
+      - name: Run policy, catalog, recommendation and RAGAS regression checks with the live model
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/rag_db
@@ -43,21 +43,74 @@ jobs:
           if selected is None:
               raise SystemExit('No matching small chat model. Available GPT models: ' + ', '.join(sorted(m for m in available if m.startswith('gpt-'))))
           os.environ['LLM_MODEL'] = selected
-          print('Evaluation model:', selected)
+          print('Evaluation model:', selected, flush=True)
+
           import json
           from fastapi.testclient import TestClient
           from src.main import app
+
           client = TestClient(app)
-          for path, params in [
-              ('chatbot/documents/index', {}),
-              ('chatbot/ask', {'question': '재택근무 코어타임은 몇 시부터 몇 시까지인가요?'}),
-              ('recommend/catalog/sync', {}),
-              ('recommend/search/hybrid', {}),
-              ('recommend/personalized', {}),
-              ('evaluations/regression', {'top_k': 3}),
-          ]:
+
+          def show(path, payload):
+              print(path, json.dumps(payload, ensure_ascii=False), flush=True)
+
+          def post(path, body):
               print('Starting', path, flush=True)
-              response = client.post('/v1/' + path, json=params)
+              response = client.post('/v1/' + path, json=body)
               response.raise_for_status()
-              print(path, json.dumps(response.json(), ensure_ascii=False), flush=True)
+              data = response.json()['data']
+              show(path, data)
+              return data
+
+          with client:
+              index_first = post('chatbot/documents/index', {})
+              index_repeat = post('chatbot/documents/index', {})
+              if not (index_first['inserted_chunks'] > 0 and index_repeat['inserted_chunks'] == 0):
+                  raise SystemExit('Incremental indexing did not skip unchanged chunks: %s / %s' % (index_first, index_repeat))
+
+              ask = post('chatbot/ask', {'question': '재택근무 코어타임은 몇 시부터 몇 시까지인가요?'})
+              if not ask['citations'] or ask['retrieved_count'] < 1:
+                  raise SystemExit('Chatbot answer has no verified citation: %s' % ask)
+
+              sync_first = post('recommend/catalog/sync', {})
+              sync_repeat = post('recommend/catalog/sync', {})
+              if not (sync_first['newly_inserted_count'] == 1000 and sync_repeat['skipped_existing_count'] == 1000):
+                  raise SystemExit('Catalog sync did not skip existing products: %s / %s' % (sync_first, sync_repeat))
+
+              hybrid = post('recommend/search/hybrid', {})
+              if not hybrid['results']:
+                  raise SystemExit('Hybrid search returned no result')
+
+              personalized = post('recommend/personalized', {})
+              if not personalized['recommendations']:
+                  raise SystemExit('Personalized recommendation returned no item')
+
+              dataset_response = client.get('/v1/evaluations/dataset')
+              dataset_response.raise_for_status()
+              dataset = dataset_response.json()['data']
+              show('evaluations/dataset', dataset)
+              if len(dataset) != 3:
+                  raise SystemExit('Golden QA dataset size mismatch: %d' % len(dataset))
+
+              run = post('evaluations/run', {'pipeline_mode': 'hybrid_rerank'})
+              failure_types = sorted({d['failure_type'] for d in run['sample_details']})
+              print('Evaluation failure types:', failure_types, flush=True)
+              for detail in run['sample_details']:
+                  print(
+                      detail['question_id'], detail['failure_type'],
+                      'cp=%.4f cr=%.4f faith=%.4f rel=%.4f' % (
+                          detail['context_precision'], detail['context_recall'],
+                          detail['faithfulness'], detail['answer_relevancy'],
+                      ),
+                      flush=True,
+                  )
+              if 'RETRIEVAL_FAILURE' not in failure_types:
+                  raise SystemExit('Expected a RETRIEVAL_FAILURE sample: %s' % failure_types)
+
+              regression = post('evaluations/regression', {'top_k': 3})
+              print('Regression metrics:', json.dumps(regression, ensure_ascii=False), flush=True)
+              if regression['regression_passed'] is not True:
+                  raise SystemExit('Regression not passed: %s' % json.dumps(regression, ensure_ascii=False))
+
+              print('CH4 LIVE CHECKS PASSED', flush=True)
           PY

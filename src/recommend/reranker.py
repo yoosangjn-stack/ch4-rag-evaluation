@@ -1,15 +1,42 @@
+import re
+
 from langchain_core.prompts import ChatPromptTemplate
-from src.shared.core.vector_store import get_llm
+
 from src.recommend.schemas import RerankOutput
+from src.shared.core.logger import get_logger
+from src.shared.core.vector_store import get_llm
+
+logger = get_logger(__name__)
 
 RERANK_PROMPT = """당신은 초개인화 IT·가전 상품 리랭커(Re-ranker) 및 맥락 압축기입니다.
 1차 하이브리드 검색으로 추출된 [후보 상품 목록]을 검토하여, [고객 요청 및 구매 의도]에 가장 부합하는 순서로 재정렬하세요.
 
 [수행 규칙]
 1. 후보 상품들의 세부 스펙(무게, RAM 용량, GPU, 가격)과 구매자 리뷰가 고객의 요청 조건과 일치하는지 엄격히 대조하세요.
-2. compressed_spec에는 해당 상품의 핵심 하드웨어 스펙(무게/CPU/GPU/RAM/저장장치)만 1줄로 깔끔하게 요약하세요.
-3. recommend_reason에는 고객의 최근 활동 로그(클릭/검색 이력) 및 실제 구매자 리뷰 내용을 인용하여 왜 이 모델코드 상품이 최적의 선택인지 설득력 있게 작성하세요.
+2. compressed_spec에는 해당 상품 본문의 스펙 항목(무게/CPU/GPU/RAM/저장장치)만 원문 수치 그대로 1줄로 요약하세요. 본문에 없는 수치나 스펙을 추가하지 마세요.
+3. recommend_reason은 두 문장 이내로 작성하세요. 첫 문장은 그 상품 본문의 스펙 수치(무게·RAM·GPU·가격)로 고객 요청 조건과 맞는 점을 서술하고, 마지막 문장은 그 상품 본문의 구매자 리뷰 문장을 큰따옴표로 그대로 인용해 마무리하세요.
+4. 본문에 없는 사실은 쓰지 마세요. 다른 후보와의 비교나 순위, "가장 ~" 같은 최상급 표현, 고객의 검색·클릭 이력에 대한 단정, 본문에 없는 성능 추측은 금지입니다. 고객 요청 조건과의 일치 여부는 본문 수치로만 판단해 서술하세요.
 """
+
+NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _spec_line(document_text: str) -> str:
+    """상품 문서 본문에서 스펙 원문 줄을 그대로 추출합니다."""
+    for line in document_text.splitlines():
+        if line.startswith("상세스펙:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def _guard_compressed_spec(compressed_spec: str, document_text: str) -> tuple[str, list[str]]:
+    """압축 스펙의 수치가 본문에 없으면 본문 스펙 원문으로 대체합니다(환각 차단)."""
+    document_numbers = set(NUMBER_PATTERN.findall(document_text))
+    invented = [n for n in NUMBER_PATTERN.findall(compressed_spec) if n not in document_numbers]
+    if not invented:
+        return compressed_spec, []
+    return _spec_line(document_text), invented
+
 
 def rerank_and_compress_candidates(
     user_request: str,
@@ -52,6 +79,13 @@ def rerank_and_compress_candidates(
         if 0 <= idx < len(hybrid_candidates):
             cand = hybrid_candidates[idx]
             meta = cand["document"].metadata
+            compressed_spec, invented = _guard_compressed_spec(sel.compressed_spec, cand["document"].page_content)
+            if invented:
+                logger.warning(
+                    "본문에 없는 수치를 차단했습니다: product_id=%s, 수치=%s, 스펙 원문으로 대체",
+                    meta.get("product_id"),
+                    invented,
+                )
             final_items.append({
                 "product_id": meta.get("product_id"),
                 "model_code": meta.get("model_code"),
@@ -61,7 +95,7 @@ def rerank_and_compress_candidates(
                 "price": meta.get("price"),
                 "relevance_score": sel.relevance_score,
                 "rrf_score": cand["rrf_score"],
-                "compressed_spec": sel.compressed_spec,
+                "compressed_spec": compressed_spec,
                 "recommend_reason": sel.recommend_reason,
             })
     return final_items

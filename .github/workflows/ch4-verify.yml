@@ -2,7 +2,7 @@ name: Verify CH4 database and API
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/ch4-verify.yml', 'src/**', 'schema.sql', 'uv.lock']
+    paths: ['.github/workflows/ch4-verify.yml', 'src/**', 'data/**', 'schema.sql', 'uv.lock', 'pyproject.toml']
 permissions:
   contents: read
 jobs:
@@ -26,35 +26,174 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.13
+      - name: Check lock file matches pyproject
+        run: uv lock --check
+      - name: Ensure no environment or virtualenv files are tracked
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|(^|/)\.venv/'; then
+            echo "Tracking .env or .venv is not allowed"
+            exit 1
+          fi
       - run: psql -v ON_ERROR_STOP=1 -f schema.sql
-      - name: Verify database writes and API responses with deterministic test embeddings
+      - name: Verify lifespan, exception envelope and every CH4 endpoint with deterministic stubs
         run: |
           uv run python - <<'PY'
+          import json
+          import logging
           from unittest.mock import patch
+
           from fastapi.testclient import TestClient
           from langchain_core.embeddings import DeterministicFakeEmbedding
+          from langchain_core.messages import AIMessage
+          from langchain_core.runnables import RunnableLambda
+
           from src.main import app
-          from src.chatbot import policy
           from src.shared.core import vector_store
-          client = TestClient(app)
-          def call(path, body):
-              response = client.post(path, json=body)
-              response.raise_for_status()
-              return response.json()
-          vector = DeterministicFakeEmbedding(size=16)
-          with patch.object(policy, 'embeddings', return_value=vector), patch.object(vector_store, 'get_embeddings', return_value=vector):
-              preview = call('/v1/chatbot/chunks/preview', {})
-              print('Chunk preview', preview)
-              first = call('/v1/chatbot/documents/index', {})
-              repeat = call('/v1/chatbot/documents/index', {})
-              print('Policy first and repeat', first, repeat)
-              assert first['indexed'] > 0 and repeat['skipped'] == first['indexed'] and repeat['indexed'] == 0
-              first = call('/v1/recommend/catalog/sync', {})['data']
-              repeat = call('/v1/recommend/catalog/sync', {})['data']
-              print('Catalog first and repeat', first, repeat)
-              assert first['newly_inserted_count'] == 1000 and repeat['skipped_existing_count'] == 1000
-              golden = client.get('/v1/evaluations/dataset')
-              golden.raise_for_status()
-              print('Golden QA count', len(golden.json()['data']))
-              assert len(golden.json()['data']) == 3
+          from src.chatbot import generator
+          from src.chatbot.schemas import CitedAnswerOutput
+          from src.recommend import query_rewriter, reranker
+          from src.recommend.schemas import RerankedItem, RerankOutput, RewrittenQueryOutput
+          from src.evaluation import dataset_builder, metrics_runner
+
+          records = []
+
+          class Capture(logging.Handler):
+              def emit(self, record):
+                  records.append(record.getMessage())
+
+          logging.getLogger().addHandler(Capture())
+
+
+          def structured_output(schema):
+              """실제 LLM 대신 스키마별 고정 응답을 돌려주는 Runnable을 만듭니다."""
+
+              def run(_input):
+                  if schema is CitedAnswerOutput:
+                      return CitedAnswerOutput(
+                          answer="재택근무 코어타임은 10:00부터 16:00까지입니다. [1]", cited_numbers=[1]
+                      )
+                  if schema is RewrittenQueryOutput:
+                      return RewrittenQueryOutput(
+                          keyword_query="16ZD90SP-KR0193 RTX4070 64GB 노트북",
+                          semantic_query="출장이 잦은 사용자를 위한 가볍고 성능 좋은 노트북",
+                          intent_summary="휴대성과 64GB 메모리를 갖춘 노트북",
+                      )
+                  if schema is RerankOutput:
+                      return RerankOutput(selected_items=[RerankedItem(
+                          doc_index=1,
+                          relevance_score=0.9,
+                          compressed_spec="1.19kg / 코어 울트라7 / RTX4070 8GB / 64GB / 512GB NVMe",
+                          recommend_reason="본문 스펙 수치와 구매자 리뷰 문장에 근거한 추천 사유입니다.",
+                      )])
+                  raise AssertionError(f"unexpected schema: {schema}")
+
+              return RunnableLambda(run)
+
+
+          class StubLLM(RunnableLambda):
+              def __init__(self):
+                  super().__init__(lambda _input: AIMessage(content="스텁 답변입니다."))
+
+              def with_structured_output(self, schema, **kwargs):
+                  return structured_output(schema)
+
+
+          def stub_ragas_metrics(collected_samples):
+              """RAGAS 호출 없이 실패 진단 경로만 확인하기 위한 고정 점수입니다."""
+              return [
+                  {
+                      **sample,
+                      "context_precision": 0.5,
+                      "context_recall": 0.3333,
+                      "faithfulness": 0.95,
+                      "answer_relevancy": 0.7,
+                  }
+                  for sample in collected_samples
+              ]
+
+
+          def call(client, path, body=None):
+              response = client.get(path) if body is None else client.post(path, json=body)
+              print(path, response.status_code, json.dumps(response.json(), ensure_ascii=False)[:500])
+              return response
+
+
+          fake_embeddings = DeterministicFakeEmbedding(size=16)
+          stub_llm = StubLLM()
+
+          with patch.object(vector_store, "get_embeddings", return_value=fake_embeddings), \
+                  patch.object(generator, "get_llm", return_value=stub_llm), \
+                  patch.object(query_rewriter, "get_llm", return_value=stub_llm), \
+                  patch.object(reranker, "get_llm", return_value=stub_llm), \
+                  patch.object(dataset_builder, "get_llm", return_value=stub_llm), \
+                  patch.object(metrics_runner, "run_ragas_metrics", side_effect=stub_ragas_metrics):
+              with TestClient(app) as client:
+                  started = [m for m in records if "애플리케이션 시작" in m]
+                  ready = [m for m in records if "애플리케이션 준비 완료" in m]
+                  print("lifespan log", started, ready)
+                  assert started and ready, "lifespan did not run"
+
+                  health = call(client, "/health")
+                  assert health.status_code == 200 and health.json() == {"status": "ok"}
+
+                  # 공통 예외 처리: 필드 검증 실패, 교차 필드 검증 실패, 없는 문서 모두 APIResponse.fail
+                  invalid = call(client, "/v1/chatbot/chunks/preview", {"small_chunk_size": 10})
+                  assert invalid.status_code == 422
+                  assert invalid.json()["success"] is False
+                  assert invalid.json()["code"] == "REQUEST_VALIDATION_ERROR"
+
+                  crossed = call(client, "/v1/chatbot/chunks/preview", {"small_chunk_size": 500, "large_chunk_size": 500})
+                  assert crossed.status_code == 422 and crossed.json()["success"] is False
+
+                  missing = call(client, "/v1/chatbot/chunks/preview", {"file_path": "data/unknown.txt"})
+                  assert missing.status_code == 404 and missing.json()["code"] == "NOT_FOUND"
+
+                  # 실습 1: 청킹 미리보기, 증분 인덱싱(1차 적재·2차 스킵), 부서 필터 질의응답
+                  preview = call(client, "/v1/chatbot/chunks/preview", {}).json()["data"]
+                  assert preview["small_strategy"]["count"] >= preview["large_strategy"]["count"] > 0
+
+                  first = call(client, "/v1/chatbot/documents/index", {}).json()["data"]
+                  assert first["inserted_chunks"] > 0 and first["skipped_chunks"] == 0
+
+                  repeat = call(client, "/v1/chatbot/documents/index", {}).json()["data"]
+                  assert repeat["inserted_chunks"] == 0
+                  assert repeat["skipped_chunks"] == first["total_chunks"]
+
+                  asked = call(client, "/v1/chatbot/ask", {"score_threshold": 0.0}).json()["data"]
+                  assert asked["retrieved_count"] >= 1
+                  assert "[1]" in asked["answer"] and asked["citations"][0]["doc_id"] == "hr_policy_2026"
+
+                  empty = call(client, "/v1/chatbot/ask", {"department": "정보보안팀"}).json()["data"]
+                  assert empty["retrieved_count"] == 0
+                  assert empty["citations"] == []
+                  assert empty["answer"] == "제공된 사내 규정에서 관련 내용을 찾을 수 없습니다."
+
+                  # 실습 2: 카탈로그 증분 동기화(1차 적재·2차 스킵), 하이브리드 검색, 개인화 추천
+                  first = call(client, "/v1/recommend/catalog/sync", {}).json()["data"]
+                  assert first["newly_inserted_count"] == 1000 and first["skipped_existing_count"] == 0
+
+                  repeat = call(client, "/v1/recommend/catalog/sync", {}).json()["data"]
+                  assert repeat["newly_inserted_count"] == 0 and repeat["skipped_existing_count"] == 1000
+
+                  hybrid = call(client, "/v1/recommend/search/hybrid", {}).json()["data"]["results"]
+                  assert hybrid and hybrid[0]["rrf_score"] > 0
+                  assert {"bm25_rank", "vector_rank", "rrf_score"} <= set(hybrid[0])
+
+                  personalized = call(client, "/v1/recommend/personalized", {}).json()["data"]
+                  assert personalized["rewritten_queries"]["keyword_query"]
+                  assert personalized["recommendations"][0]["compressed_spec"]
+                  assert personalized["recommendations"][0]["recommend_reason"]
+
+                  # 실습 3: Golden QA 조회, 단일 파이프라인 평가(검색 실패 진단), 회귀 검증 응답 규격
+                  golden = call(client, "/v1/evaluations/dataset").json()["data"]
+                  assert len(golden) == 3 and golden[0]["ground_truth"]
+
+                  run = call(client, "/v1/evaluations/run", {"pipeline_mode": "hybrid_rerank"}).json()["data"]
+                  assert run["pipeline_mode"] == "hybrid_rerank"
+                  assert any(d["failure_type"] == "RETRIEVAL_FAILURE" for d in run["sample_details"])
+
+                  regression = call(client, "/v1/evaluations/regression", {"top_k": 3}).json()["data"]
+                  assert {"baseline_vector_only", "improved_hybrid_rerank", "improvement_delta", "regression_passed"} <= set(regression)
+
+                  print("ALL CH4 ENDPOINT CHECKS PASSED")
           PY

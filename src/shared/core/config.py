@@ -14,7 +14,7 @@ class Settings:
     # PostgreSQL (PGVector) 접속 정보
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL",
-        "postgresql+psycopg://localhost:5432/rag_db",
+        "postgresql+psycopg://postgres:postgres@localhost:5432/rag_db",
     )
 
     # 도메인별 컬렉션 분리

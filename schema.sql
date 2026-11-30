@@ -1,12 +1,4 @@
+-- PGVector 확장을 활성화합니다.
+-- langchain_pg_collection / langchain_pg_embedding 테이블은
+-- 애플리케이션 기동 시 PGVector(langchain-postgres)가 자동으로 생성합니다.
 CREATE EXTENSION IF NOT EXISTS vector;
-CREATE TABLE IF NOT EXISTS policy_chunks (
-    doc_id text NOT NULL,
-    chunk_index integer NOT NULL,
-    department text NOT NULL,
-    page integer NOT NULL,
-    content_hash text NOT NULL,
-    body text NOT NULL,
-    embedding vector NOT NULL,
-    PRIMARY KEY (doc_id, chunk_index)
-);
-CREATE INDEX IF NOT EXISTS policy_chunks_department ON policy_chunks(department);
