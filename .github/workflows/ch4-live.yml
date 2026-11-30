@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/ch4-live.yml', 'src/recommend/reranker.py']
+    paths: ['.github/workflows/ch4-live.yml', 'src/recommend/reranker.py', 'src/evaluation/dataset_builder.py']
 permissions:
   contents: read
 jobs:

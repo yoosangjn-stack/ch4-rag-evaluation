@@ -98,10 +98,15 @@ def collect_pipeline_outputs(pipeline_mode: str, top_k: int = 3) -> list[dict]:
             )
             by_id = {c["document"].metadata["product_id"]: c["document"].page_content for c in candidates}
             contexts = [by_id[r["product_id"]] for r in reranked]
-            answer = "\n".join(
-                f"- {r['title']} (모델코드: {r['model_code']}, 가격: {r['price']:,}원): {r['compressed_spec']} / 추천사유: {r['recommend_reason']}"
-                for r in reranked
-            ) or "조건에 맞는 추천 상품이 없습니다."
+            prompt = ChatPromptTemplate.from_template(
+                "질문에 직접 답하세요. 추천 상품 중 질문 조건과 일치하는 상품을 고르고, "
+                "요청한 조건별로 상품 원문의 근거만 제시하세요. 문서에서 확인되지 않는 "
+                "조건은 확인할 수 없다고 명시하세요.\n[상품 원문]\n{context}\n[질문] {question}"
+            )
+            answer = (prompt | llm | StrOutputParser()).invoke({
+                "context": "\n\n".join(contexts),
+                "question": item.question,
+            }) if contexts else "조건에 맞는 추천 상품이 없습니다."
 
         collected.append({
             "question_id": item.question_id,
