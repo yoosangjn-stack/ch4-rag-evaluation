@@ -99,8 +99,8 @@ def collect_pipeline_outputs(pipeline_mode: str, top_k: int = 3) -> list[dict]:
             by_id = {c["document"].metadata["product_id"]: c["document"].page_content for c in candidates}
             contexts = [by_id[r["product_id"]] for r in reranked]
             prompt = ChatPromptTemplate.from_template(
-                "질문에 직접 답하세요. 추천 상품 중 질문 조건과 일치하는 상품을 고르고, "
-                "요청한 조건별로 상품 원문의 근거만 제시하세요. 문서에서 확인되지 않는 "
+                "고객에게 바로 전달할 간결한 한국어 답변을 작성하세요. 한 상품을 요청하면 한 모델만 답하세요. "
+                "첫 문장에 요청한 용도와 모델을 명시하고, 동일 모델 원문의 수치와 기능으로 요청 조건을 설명하세요. 관련 없는 옵션, 대안 및 장식용 제목은 생략하세요. 리뷰에만 있는 경험은 리뷰라고 구분하세요. 문서에서 확인되지 않는 "
                 "조건은 확인할 수 없다고 명시하세요.\n[상품 원문]\n{context}\n[질문] {question}"
             )
             answer = (prompt | llm | StrOutputParser()).invoke({
