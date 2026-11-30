@@ -16,8 +16,8 @@ Swagger UI는 /docs입니다. 상품 검색과 평가를 시작하기 전에 카
 | API | 확인 항목 |
 |---|---|
 | POST /v1/chatbot/chunks/preview | 작은 청크와 큰 청크의 개수 및 본문 |
-| POST /v1/chatbot/documents/index | indexed, skipped, removed |
-| POST /v1/chatbot/ask | 답변의 인용 번호와 sources |
+| POST /v1/chatbot/documents/index | `data.total_chunks`, `data.inserted_chunks`, `data.skipped_chunks` |
+| POST /v1/chatbot/ask | `data.answer`, `data.citations`, `data.retrieved_count` |
 | POST /v1/recommend/catalog/sync | 전체 상품, 신규 적재, 기존 ID 건수 |
 | POST /v1/recommend/search/hybrid | BM25 순위, 벡터 순위, 가중 RRF 점수 |
 | POST /v1/recommend/personalized | 활동 이력과 예산에 따른 추천 사유와 한 줄 사양 |
@@ -59,20 +59,27 @@ GitHub Actions의 PostgreSQL 17과 pgvector에서 FastAPI 요청으로 검증했
 
 [규정 질의·검색·추천 실행 로그](https://github.com/yoosangjn-stack/ch4-rag-evaluation/actions/runs/46257392135/job/141329046134)
 
-## RAGAS 회귀 평가
+## 최종 실행 로그 및 RAGAS 회귀 평가
 
-Golden QA 3건, Top-k 3, gpt-6-luna로 두 파이프라인을 평가한 평균입니다.
+2026년 11월 30일 커밋 `20fa163`에서 두 워크플로가 통과했습니다. API 성공 응답은 data에 결과를 담습니다. 입력 검증과 파일 조회 실패 시에는 success가 false이며 code로 원인을 구분합니다.
+
+| 실습 | 실행 로그 발췌 및 결과 |
+|---|---|
+| 공통 | lifespan에서 샘플 준비 및 PGVector 컬렉션 초기화 완료. 잘못된 청크 크기는 HTTP 422 REQUEST_VALIDATION_ERROR, 없는 파일은 HTTP 404 NOT_FOUND. |
+| 규정 챗봇 | 첫 호출 inserted_chunks=1, skipped_chunks=0. 재호출 inserted_chunks=0, skipped_chunks=1. 코어타임 답변은 오전 10시~오후 3시이며 citations에 hr_policy_2026 1쪽, retrieved_count=1을 반환. |
+| 상품 추천 | 카탈로그 첫 호출 newly_inserted_count=1000, 재호출 skipped_existing_count=1000. 하이브리드 검색 results와 개인화 recommendations 반환. |
+| 평가 | Golden QA 3건. evaluations/run에서 QA-001 PASS, QA-002·QA-003 RETRIEVAL_FAILURE. evaluations/regression에서 네 지표를 기준 버전과 비교. |
+
+[Verify CH4 database and API 전체 로그](https://github.com/yoosangjn-stack/ch4-rag-evaluation/actions/runs/46383564587/job/141728235406) · [CH4 live evaluation 전체 로그](https://github.com/yoosangjn-stack/ch4-rag-evaluation/actions/runs/46383564605/job/141728235272)
 
 | 지표 | 벡터 검색 | 하이브리드 검색 + 리랭킹 | 변화 |
 |---|---:|---:|---:|
 | 문맥 정밀도 | 1.0000 | 1.0000 | 0.0000 |
 | 문맥 재현율 | 0.3333 | 0.3333 | 0.0000 |
-| 답변 충실도 | 0.9107 | 0.8505 | -0.0602 |
-| 답변 관련성 | 0.6711 | 0.7080 | +0.0369 |
+| 답변 충실도 | 0.7321 | 0.9444 | +0.2123 |
+| 답변 관련성 | 0.6032 | 0.8039 | +0.2007 |
 
-회귀 판정은 실패입니다. 모든 지표의 하락 폭이 0.02 이내여야 하는데, 답변 충실도가 0.0602 하락했습니다. 답변 관련성은 높아졌고 문맥 재현율은 두 방식 모두 0.3333에 머물렀습니다. 다음 검증에서는 질문별 검색 문맥이 기준 답변의 조건을 모두 담는지, 추천 사유의 각 주장을 그 문맥으로 뒷받침할 수 있는지 점검합니다.
-
-[실측 평가 로그](https://github.com/yoosangjn-stack/ch4-rag-evaluation/actions/runs/46257816736/job/141330378636)
+**regression_passed: true**. gpt-6-luna와 Top-k 3으로 측정한 이번 실행에서 네 지표 모두 허용 하락 폭 0.02 이내였습니다. 검색 재현율은 0.3333에 머물렀고, 문항별 실행에서 QA-002와 QA-003의 재현율은 각각 0이었습니다.
 
 ## 실습 자료
 
